@@ -1,0 +1,20 @@
+``` NemesIIS (CVE-2026-142748): HIGH tier of hunt_iis_logs.py for W3C IIS logs (Splunk Add-on for Microsoft IIS field names), except ```
+``` sid7709908 (full chain): IIS strips its WinSxS/\.. markers from the logged stem. ```
+``` HTTPERR (http.sys 400s) holds most breakout attempts and is not covered here: run hunt_iis_logs.py on it. ```
+``` Regexes use no quotes and only \xHH escapes, so eval string escaping cannot change them. Time range: the time picker. ```
+index=iis
+| eval q=if(cs_uri_query=="-" OR isnull(cs_uri_query), "", cs_uri_query)
+| eval stem1=coalesce(urldecode(replace(cs_uri_stem, "[+]", " ")), cs_uri_stem)
+| eval q1=coalesce(urldecode(replace(q, "[+]", " ")), q), q2=coalesce(urldecode(q1), q1)
+| eval path=lower(stem1), uri=path . if(q2=="", "", "?" . lower(q2)), rawuri=lower(cs_uri_stem . if(q=="", "", "?" . q))
+| eval rx_azure="([\x22\x{93}\x{94}\x{201c}\x{201d}\x{ff02}]|\x{e2}\x{20ac}\x{153}|\x{ef}\x{bc}\x{201a}|%u(0022|201[cd]|ff02))[\x09-\x0d\x20]*(,|\x{ff0c}|%u(002|ff0)c)[\x09-\x0d\x20]*([0-9\x{ff10}-\x{ff19}]|%u(003|ff1)[0-9])+((u|%u00[57]5)?([ils]|%u00([46][9c]|[57]3))|[%&]|%u002[56])?[\x09-\x0d\x20]*([)\x{ff09}]|%u(002|ff0)9)[\x09-\x0d\x20]*([\x00\x0a\x0d\x{85}\x{2028}\x{2029}]|[\x{c2}\x{e2}]\x{2026}|\x{e2}\x{20ac}[\x{a8}\x{a9}]|%u(000[0ad]|0085|202[89]))"
+| eval rx_vbsub="(?s)shared[\x09-\x0d\x20]+sub[^0-9a-z_](.*[^0-9a-z_])?end[\x09-\x0d\x20]+sub"
+| eval rx_noncanon="[/\x5c]([.][.]\x20+|[.]{3,}\x20*)[/\x5c]"
+| eval rx_uquote="[\x{201c}\x{201d}\x{ff02}]"
+| eval rx_vb="shared[\x09\x20]+sub[\x09\x20]+new|#end[\x09\x20]+externalsource"
+| eval azure=if(match(uri, rx_azure) OR match(rawuri, rx_azure), 1, 0)
+| eval vbsub=if(match(uri, rx_vbsub), 1, 0)
+| eval codeinj=if(match(path, rx_noncanon) AND match(path, rx_uquote) AND match(path, "\x{2028}") AND match(path, rx_vb), 1, 0)
+| where azure=1 OR vbsub=1 OR codeinj=1
+| table _time host s_sitename c_ip cs_method cs_uri_stem cs_uri_query sc_status azure vbsub codeinj
+| sort 0 _time

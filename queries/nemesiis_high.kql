@@ -1,0 +1,28 @@
+// NemesIIS (CVE-2026-142748): HIGH tier of hunt_iis_logs.py for Microsoft Sentinel / Defender (W3CIISLog), except
+// sid7709908 (full chain): IIS strips its WinSxS/\.. markers from the logged stem.
+// Covers only requests that reached IIS. http.sys rejects most encoded CR/LF/NUL/%u breakouts with 400 and logs
+// them only in C:\Windows\System32\LogFiles\HTTPERR (not in W3CIISLog): run hunt_iis_logs.py there too.
+// IIS writes the stem decoded once ('+' = space) and the query raw; decoding again matches Azure WAF's 2x UrlDecode.
+// Raw non-ASCII request bytes and %C2%85 are logged as cp1252 mojibake (e.g. U+0085 -> "\u00c2\u2026"); rx_azure
+// matches the lowercased mojibake of the quote and line-break characters too.
+// RE2 only: no lookaround, backreferences or possessive quantifiers. Input is lowercased like Azure Front Door.
+// Time range: the query time picker.
+let rx_azure = @"([\x22\x{93}\x{94}\x{201c}\x{201d}\x{ff02}]|\x{e2}\x{20ac}\x{153}|\x{ef}\x{bc}\x{201a}|%u(0022|201[cd]|ff02))[\x09-\x0d\x20]*(,|\x{ff0c}|%u(002|ff0)c)[\x09-\x0d\x20]*([0-9\x{ff10}-\x{ff19}]|%u(003|ff1)[0-9])+((u|%u00[57]5)?([ils]|%u00([46][9c]|[57]3))|[%&]|%u002[56])?[\x09-\x0d\x20]*([)\x{ff09}]|%u(002|ff0)9)[\x09-\x0d\x20]*([\x00\x0a\x0d\x{85}\x{2028}\x{2029}]|[\x{c2}\x{e2}]\x{2026}|\x{e2}\x{20ac}[\x{a8}\x{a9}]|%u(000[0ad]|0085|202[89]))";
+let rx_vbsub = @"(?s)shared[\x09-\x0d\x20]+sub[^0-9a-z_](.*[^0-9a-z_])?end[\x09-\x0d\x20]+sub";
+let rx_noncanon = @"[/\x5c]([.][.]\x20+|[.]{3,}\x20*)[/\x5c]";
+let rx_uquote = @"[\x{201c}\x{201d}\x{ff02}]";
+let rx_vb = @"shared[\x09\x20]+sub[\x09\x20]+new|#end[\x09\x20]+externalsource";
+W3CIISLog
+| extend q = iff(csUriQuery == "-", "", csUriQuery)
+| extend stem1 = coalesce(url_decode(replace_string(csUriStem, "+", " ")), csUriStem)
+| extend q1 = coalesce(url_decode(replace_string(q, "+", " ")), q)
+| extend q2 = coalesce(url_decode(q1), q1)
+| extend path = tolower(stem1)
+| extend uri = strcat(path, iff(isempty(q2), "", strcat("?", tolower(q2))))
+| extend rawuri = tolower(strcat(csUriStem, iff(isempty(q), "", strcat("?", q))))
+| extend azure = uri matches regex rx_azure or rawuri matches regex rx_azure
+| extend vbsub = uri matches regex rx_vbsub
+| extend codeinj = path matches regex rx_noncanon and path matches regex rx_uquote and path matches regex @"\x{2028}" and path matches regex rx_vb
+| where azure or vbsub or codeinj
+| project TimeGenerated, Computer, sSiteName, cIP, csMethod, csUriStem, csUriQuery, scStatus, scSubStatus, csUserAgent, azure, vbsub, codeinj
+| sort by TimeGenerated asc
